@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The C# side: P/Invoke bindings for libllmvoice (chat + ZONOS3 voice), chat prompt formats, an OpenAI-compatible
+       client, and Godot nodes for text to speech and speech to text. Build it as a library, or copy the sources into a
+       Godot C# project (then drop this file). -->
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <RootNamespace>LlmVoice</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- On-device speech recognition (sherpa-onnx: Parakeet, Cohere). Remove to build without it. -->
+    <DefineConstants>$(DefineConstants);LLMVOICE_STT</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="GodotSharp" Version="4.7.1" />
+    <PackageReference Include="org.k2fsa.sherpa.onnx" Version="2.0.3" />
+  </ItemGroup>
+</Project>

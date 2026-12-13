@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Dev-only benchmark for the voice: one screen (Main), libllmvoice and the runner. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ghostbust555.ttsbench"
+    android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
+    <application android:label="TTS bench" android:debuggable="true" android:extractNativeLibs="true">
+        <activity android:name=".Main" android:exported="true" android:configChanges="orientation|keyboardHidden|screenSize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

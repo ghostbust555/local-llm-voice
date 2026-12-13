@@ -1,0 +1,192 @@
+diff --git a/tools/mtmd/mtmd-helper-gen.cpp b/tools/mtmd/mtmd-helper-gen.cpp
+index 03ab766..996ce35 100644
+--- a/tools/mtmd/mtmd-helper-gen.cpp
++++ b/tools/mtmd/mtmd-helper-gen.cpp
+@@ -1,3 +1,4 @@
++#include <chrono>
+ #include "mtmd.h"
+ #include "mtmd-helper.h"
+ #include "mtmd-helper-common.h"
+@@ -152,7 +153,27 @@ protected:
+     }
+ 
+     // encodes a speaker clip or a voice, out receives the encoder embeddings
++    // the last clip's encoding, by its bitmap id (a clip with an id is encoded once, not once per utterance)
++    std::string        speaker_cache_id;
++    std::vector<float> speaker_cache;
++
+     bool encode_speaker(mtmd_bitmap * bitmap, std::vector<float> & out) {
++        const std::string cache_id = mtmd_bitmap_is_voice(bitmap) ? "" : mtmd_bitmap_get_id(bitmap);
++        if (!cache_id.empty() && cache_id == speaker_cache_id) {
++            out = speaker_cache;
++            return true;
++        }
++        if (!encode_speaker_uncached(bitmap, out)) {
++            return false;
++        }
++        if (!cache_id.empty()) {
++            speaker_cache_id = cache_id;
++            speaker_cache    = out;
++        }
++        return true;
++    }
++
++    bool encode_speaker_uncached(mtmd_bitmap * bitmap, std::vector<float> & out) {
+         if (!mtmd_bitmap_is_voice(bitmap) && !mtmd_support_audio(mctx)) {
+             LOG_ERR("mtmd_helper_gen_audio: mmproj has no speaker/audio encoder\n");
+             return false;
+@@ -3398,6 +3419,15 @@ protected:
+     }
+ };
+ 
++// seconds per part of ZONOS3's frames, for benchmarks: heads, sampling, codebook embedding, backbone, streamed codec
++static double g_zonos3_prof[5] = { 0, 0, 0, 0, 0 };
++static size_t g_zonos3_stream_frames = 8;
++struct zonos3_prof_t {
++    int i; std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::now();
++    explicit zonos3_prof_t(int i) : i(i) {}
++    ~zonos3_prof_t() { g_zonos3_prof[i] += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(); }
++};
++
+ // ZONOS3: one backbone row per frame of 10 codebooks, codebook j lags j frames
+ class zonos3_gen_audio_pipeline : public mtmd_gen_audio_pipeline {
+ public:
+@@ -3574,14 +3604,20 @@ public:
+         inp.type = MTMD_GEN_PROCESS_TYPE_GEN_CODE;
+         inp.embd = h_state_buf.data();
+         mtmd_gen_out out{};
+-        if (mtmd_gen_audio_process(mctx, gen_state.get(), &inp, &out) != 0 || out.n_feats != (size_t) n_cb * n_vocab) {
+-            LOG_ERR("mtmd_helper_gen_audio: codebook heads failed\n");
+-            return 1;
++        {
++            zonos3_prof_t pf(0);
++            if (mtmd_gen_audio_process(mctx, gen_state.get(), &inp, &out) != 0 || out.n_feats != (size_t) n_cb * n_vocab) {
++                LOG_ERR("mtmd_helper_gen_audio: codebook heads failed\n");
++                return 1;
++            }
+         }
+ 
+         std::vector<int32_t> frame(n_cb);
+-        for (int cb = 0; cb < n_cb; cb++) {
+-            frame[cb] = sample(out.feats + (size_t) cb * n_vocab, cb);
++        {
++            zonos3_prof_t pf(1);
++            for (int cb = 0; cb < n_cb; cb++) {
++                frame[cb] = sample(out.feats + (size_t) cb * n_vocab, cb);
++            }
+         }
+         // codebooks whose delayed stream has not started yet are pad
+         const int r = n_prefill + step;
+@@ -3608,16 +3644,23 @@ public:
+             return 0;
+         }
+ 
+-        const float * next = embed_row(frame);
++        const float * next;
++        {
++            zonos3_prof_t pf(2);
++            next = embed_row(frame);
++        }
+         if (!next) {
+             return 1;
+         }
+         decode_embd_batch batch(next, 1, 1, n_embd);
+         batch.set_position_normal(pos, seq_id);
+         batch.logits[0] = 1;
+-        if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.render(lctx, 0, 1)) != 0) {
+-            LOG_ERR("mtmd_helper_gen_audio: decode failed\n");
+-            return 1;
++        {
++            zonos3_prof_t pf(3);
++            if (llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, batch.render(lctx, 0, 1)) != 0) {
++                LOG_ERR("mtmd_helper_gen_audio: decode failed\n");
++                return 1;
++            }
+         }
+         pos++;
+         const float * h = llama_get_embeddings_ith(lctx, -1);
+@@ -3625,6 +3668,7 @@ public:
+         *h_state_out = h_state_buf.data();
+ 
+         if (stream) {
++            zonos3_prof_t pf(4);
+             return decode_stream() ? 0 : 1;
+         }
+         return 0;
+@@ -3706,7 +3750,7 @@ private:
+ 
+     static constexpr int rep_codebooks = 6;
+     static constexpr int max_frames    = 2000;
+-    static constexpr size_t stream_frames = 8;
++    size_t stream_frames = g_zonos3_stream_frames;   // most frames per streamed codec call (llmvoice: settable)
+ 
+     struct segment {
+         std::vector<llama_token> tokens; // either tokens or embd rows
+@@ -5782,3 +5826,14 @@ int32_t mtmd_helper_gen_audio_flush(mtmd_helper_gen_audio * ctx) {
+     }
+     return ctx->pipeline->flush();
+ }
++
++void mtmd_helper_gen_audio_zonos3_profile(double * out5, bool reset) {
++    for (int i = 0; i < 5; i++) {
++        if (out5) out5[i] = g_zonos3_prof[i];
++        if (reset) g_zonos3_prof[i] = 0;
++    }
++}
++
++void mtmd_helper_gen_audio_zonos3_set_stream_frames(int n) {
++    g_zonos3_stream_frames = n > 0 ? (size_t) n : 8;
++}
+diff --git a/tools/mtmd/mtmd-helper.h b/tools/mtmd/mtmd-helper.h
+index c20cb0a..d52f7f6 100644
+--- a/tools/mtmd/mtmd-helper.h
++++ b/tools/mtmd/mtmd-helper.h
+@@ -571,4 +571,12 @@ struct mtmd_helper_video_seq {
+ };
+ #endif
+ 
++#ifdef __cplusplus
++// seconds spent per part of ZONOS3's frames since the last reset: [0] codebook heads, [1] sampling, [2] codebook
++// embedding, [3] backbone decode, [4] streamed codec (benchmarks; llmvoice patch)
++MTMD_API void mtmd_helper_gen_audio_zonos3_profile(double * out5, bool reset);
++// most frames per streamed codec call for ZONOS3 pipelines made after this (default 8)
++MTMD_API void mtmd_helper_gen_audio_zonos3_set_stream_frames(int n);
++#endif
++
+ #endif
+diff --git a/tools/mtmd/mtmd.cpp b/tools/mtmd/mtmd.cpp
+index fdac762..1aae484 100644
+--- a/tools/mtmd/mtmd.cpp
++++ b/tools/mtmd/mtmd.cpp
+@@ -6697,3 +6697,17 @@ int32_t mtmd_audio_stream_moshi::step(llama_token last_token) {
+     }
+     return 1;
+ }
++
++// llmvoice: run this context's CPU graphs (the audio codec and codebook heads) on a persistent threadpool
++void mtmd_set_cpu_threadpool(mtmd_context * ctx, ggml_threadpool * threadpool) {
++    if (!ctx || !ctx->backends || !ctx->backends->backend_cpu) {
++        return;
++    }
++    ggml_backend_t cpu = ctx->backends->backend_cpu;
++    ggml_backend_reg_t reg = ggml_backend_dev_backend_reg(ggml_backend_get_device(cpu));
++    using set_fn_t = void (*)(ggml_backend_t, ggml_threadpool *);
++    auto set_fn = (set_fn_t) ggml_backend_reg_get_proc_address(reg, "ggml_backend_cpu_set_threadpool");
++    if (set_fn) {
++        set_fn(cpu, threadpool);
++    }
++}
+diff --git a/tools/mtmd/mtmd.h b/tools/mtmd/mtmd.h
+index 09cae0a..770ff3f 100644
+--- a/tools/mtmd/mtmd.h
++++ b/tools/mtmd/mtmd.h
+@@ -509,6 +509,9 @@ MTMD_API int32_t mtmd_gen_audio_g2p(const mtmd_context * ctx, const char * word,
+ // returns nullptr if there is no such voice, the caller must free it
+ MTMD_API mtmd_bitmap * mtmd_gen_audio_get_voice(const mtmd_context * ctx, const char * name);
+ 
++// llmvoice: run this context's CPU graphs on a persistent threadpool (nullptr: back to per-graph threads)
++MTMD_API void mtmd_set_cpu_threadpool(mtmd_context * ctx, struct ggml_threadpool * threadpool);
++
+ 
+ enum mtmd_gen_process_type {
+     MTMD_GEN_PROCESS_TYPE_GEN_CODE, // h_state to semantic (codes, mel-spectrogram, etc.)

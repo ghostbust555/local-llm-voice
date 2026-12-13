@@ -1,0 +1,24 @@
+# llama.cpp and the Vulkan/SPIR-V headers are fetched by native/fetch-llama.sh (it pins them); build trees and built libraries
+/native/third_party/
+/native/build/
+/native/bin/
+# .NET
+bin/
+obj/
+*.user
+.vs/
+.idea/
+.vscode/
+# Models are downloaded, never committed
+*.gguf
+*.onnx
+*.onnx.data
+*.bin
+*.safetensors
+models/
+# Audio clips (cloned voices) and benchmark output
+*.wav
+*.mp3
+*.flac
+*.ogg
+.DS_Store
